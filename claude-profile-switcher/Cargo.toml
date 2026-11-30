@@ -1,0 +1,15 @@
+[package]
+name = "claude-profile-switcher"
+version = "0.1.0"
+edition = "2024"
+description = "Launch Claude Desktop under separate profiles (one sign-in per profile)"
+
+[dependencies]
+eframe = "0.31"
+sysinfo = "0.33"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
