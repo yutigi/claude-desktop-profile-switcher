@@ -41,8 +41,10 @@ fn norm(p: &str) -> String {
 }
 
 fn hidden_powershell(script: &str) -> std::io::Result<std::process::Output> {
+    // Force UTF-8 output so non-ASCII paths (e.g. a Thai Desktop folder) decode correctly.
+    let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8;{script}");
     Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
 }
@@ -98,18 +100,32 @@ fn launch(profile: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Any Unicode is allowed (Thai, CJK, emoji, `!@#$%&'` …); only what Windows
+/// forbids in a folder name is rejected.
 fn valid_name(name: &str) -> Result<(), &'static str> {
+    const FORBIDDEN: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
     if name.is_empty() {
         return Err("Enter a profile name");
     }
-    if name.len() > 40 {
-        return Err("Name is too long (max 40)");
+    if name.chars().count() > 64 {
+        return Err("Name is too long (max 64 characters)");
     }
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ') {
-        return Err("Use letters, digits, space, - or _ only");
+    if name.chars().any(|c| c.is_control() || FORBIDDEN.contains(&c)) {
+        return Err("Name cannot contain < > : \" / \\ | ? * or control characters");
     }
-    if name.starts_with(' ') || name.ends_with(' ') {
-        return Err("Name cannot start or end with a space");
+    if name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace) || name.ends_with('.') {
+        return Err("Name cannot start/end with a space or end with a dot");
+    }
+    if name.chars().all(|c| c == '.') {
+        return Err("Name cannot be only dots");
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        return Err("That name is reserved by Windows");
     }
     Ok(())
 }
@@ -244,6 +260,22 @@ fn human(bytes: u64) -> String {
 }
 
 // ---------------------------------------------------------------------- GUI
+
+/// egui's built-in font covers Latin only; add Windows system fonts as
+/// fallbacks so Thai, CJK, Korean and emoji names render.
+fn install_fallback_fonts(ctx: &egui::Context) {
+    let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+    let candidates = ["LeelawUI.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "Nirmala.ttc", "seguisym.ttf", "seguiemj.ttf"];
+    let mut fonts = egui::FontDefinitions::default();
+    for file in candidates {
+        let Ok(bytes) = std::fs::read(dir.join(file)) else { continue };
+        fonts.font_data.insert(file.to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push(file.to_string());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
 
 enum Msg {
     Status(String),
@@ -542,5 +574,27 @@ fn main() -> eframe::Result<()> {
             .with_title("Claude Profile Switcher"),
         ..Default::default()
     };
-    eframe::run_native("Claude Profile Switcher", options, Box::new(|_cc| Ok(Box::new(App::new()))))
+    eframe::run_native("Claude Profile Switcher", options, Box::new(|cc| {
+        install_fallback_fonts(&cc.egui_ctx);
+        Ok(Box::new(App::new()))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+
+    #[test]
+    fn accepts_unicode_and_punctuation() {
+        for n in ["personal", "งาน", "仕事 アカウント", "회사", "work 🚀", "a!@#$%^&()_+-=[]{};',.~`b", "Lumin8 (Team)"] {
+            assert!(valid_name(n).is_ok(), "{n} should be valid: {:?}", valid_name(n));
+        }
+    }
+
+    #[test]
+    fn rejects_windows_invalid() {
+        for n in ["", "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "tab\tx", " lead", "trail ", "dot.", "..", "CON", "nul", "com1.txt", &"x".repeat(65)] {
+            assert!(valid_name(n).is_err(), "{n:?} should be invalid");
+        }
+    }
 }
