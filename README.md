@@ -7,6 +7,13 @@ Run multiple Claude Desktop profiles side by side on macOS and Windows. Each pro
 | macOS | Claude.app registered with macOS | `~/Library/Application Support/Claude-Profiles/<name>` |
 | Windows | MSIX package | `%LOCALAPPDATA%\Claude-Profiles\<name>` |
 
+## Downloads
+
+- **Windows x64.** Extract the ZIP and run `ClaudeProfileSwitcher.exe`.
+- **macOS on Apple Silicon or Intel.** Open the DMG and drag Claude Profile Switcher into Applications. The app uses ad hoc signing and may require approval in Privacy & Security on first launch. [Apple’s macOS approval instructions](https://support.apple.com/en-us/102445)
+
+[Download the latest release](https://github.com/yutigi/claude-desktop-profile-switcher/releases/latest)
+
 ## GUI app
 
 Run the GUI from the repository root with `cargo run --release`.
@@ -27,6 +34,10 @@ Desktop shortcuts use `.command` files on macOS and `.lnk` files on Windows. Kee
 ## Windows script
 
 `Start-ClaudeProfile.ps1 [name]` does the same launch without the GUI.
+
+## CI and releases
+
+GitHub Actions runs tests and builds both packages on pull requests and pushes to `main`. Pushing a version tag in the form `vMAJOR.MINOR.PATCH` publishes a GitHub Release with the Windows ZIP and macOS DMG after both builds pass.
 
 ## Notes
 
