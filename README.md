@@ -1,28 +1,30 @@
 # Claude Desktop Profile Switcher
 
-Run Claude Desktop (Windows, MSIX install) under several profiles, each with its own sign-in, side by side.
+Run multiple Claude Desktop profiles side by side on macOS and Windows. Each profile has its own sign-in and data folder.
 
-Each profile is a separate Electron user-data folder at `%LOCALAPPDATA%\Claude-Profiles\<name>`, launched with
-`claude.exe --user-data-dir=<folder>`. The default Claude Desktop data (`%LOCALAPPDATA%\Claude-Data`) is never touched.
+| Platform | Claude Desktop install | Named profile folders |
+| --- | --- | --- |
+| macOS | Claude.app registered with macOS | `~/Library/Application Support/Claude-Profiles/<name>` |
+| Windows | MSIX package | `%LOCALAPPDATA%\Claude-Profiles\<name>` |
 
 ## GUI app
 
-`ClaudeProfileSwitcher.exe` (source in `claude-profile-switcher/`, Rust + egui):
+Run the GUI from the repository root with `cargo run --release`.
 
 - Lists the default profile and every named profile, with a live running indicator and disk size
 - Launch / Focus, Stop, create a new profile (type a name, Enter)
 - **More** menu: desktop shortcut, open folder, rename, delete (only when stopped)
 
-Shortcut / CLI mode, no window:
+To launch a profile without opening the switcher window, run either command from the repository root.
 
-```powershell
-ClaudeProfileSwitcher.exe --launch personal   # named profile
-ClaudeProfileSwitcher.exe --launch            # default profile
+```sh
+cargo run --release -- --launch personal
+cargo run --release -- --launch
 ```
 
-Build: `cd claude-profile-switcher; cargo build --release`
+Desktop shortcuts use `.command` files on macOS and `.lnk` files on Windows. Keep the built switcher binary at the path where you created its shortcuts.
 
-## Script
+## Windows script
 
 `Start-ClaudeProfile.ps1 [name]` does the same launch without the GUI.
 
