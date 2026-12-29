@@ -1,103 +1,32 @@
 //! Claude Desktop profile switcher.
 //!
-//! Each profile is a separate Electron user-data folder under
-//! %LOCALAPPDATA%\Claude-Profiles\<name>, so every profile keeps its own
-//! sign-in and several accounts can run side by side. The default Claude
-//! Desktop data folder (%LOCALAPPDATA%\Claude-Data) is never touched.
-//!
-//! CLI: `claude-profile-switcher.exe --launch <name>` launches a profile and
-//! exits without showing the GUI (used by desktop shortcuts). `--launch` with
-//! no name launches the default profile.
+//! Each named profile uses its own Electron user-data folder.
+//! `--launch <name>` opens a named profile and `--launch` opens the default.
 
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
 
 use eframe::egui;
 use std::collections::HashMap;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, System};
 
-const PKG_FAMILY: &str = "Claude_pzs8sxrjxfjjc";
-const PUBLISHER_ID: &str = "pzs8sxrjxfjjc";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use platform::{create_shortcut, launch, profiles_root, scan};
+
 const REFRESH_EVERY: Duration = Duration::from_secs(2);
 
 // ---------------------------------------------------------------- core logic
 
-fn profiles_root() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("Claude-Profiles")
-}
-
 fn profile_dir(name: &str) -> PathBuf {
     profiles_root().join(name)
-}
-
-fn norm(p: &str) -> String {
-    p.trim_matches('"').trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase()
-}
-
-fn hidden_powershell(script: &str) -> std::io::Result<std::process::Output> {
-    // Force UTF-8 output so non-ASCII paths (e.g. a Thai Desktop folder) decode correctly.
-    let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8;{script}");
-    Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-}
-
-/// Locate the installed Claude Desktop executable (MSIX package, versioned folder).
-fn find_claude_exe() -> Option<PathBuf> {
-    let parse_ver = |name: &str| -> Option<Vec<u64>> {
-        name.split('_').nth(1).map(|v| v.split('.').filter_map(|x| x.parse().ok()).collect())
-    };
-    if let Ok(rd) = std::fs::read_dir(r"C:\Program Files\WindowsApps") {
-        let suffix = format!("_x64__{PUBLISHER_ID}");
-        let mut best: Option<(Vec<u64>, PathBuf)> = None;
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if !(n.starts_with("Claude_") && n.ends_with(&suffix)) {
-                continue;
-            }
-            let exe = e.path().join("app").join("claude.exe");
-            if let (Some(v), true) = (parse_ver(&n), exe.exists()) {
-                if best.as_ref().is_none_or(|(bv, _)| v > *bv) {
-                    best = Some((v, exe));
-                }
-            }
-        }
-        if let Some((_, p)) = best {
-            return Some(p);
-        }
-    }
-    // Fallback: ask Windows where the package lives.
-    let out = hidden_powershell("(Get-AppxPackage -Name Claude).InstallLocation").ok()?;
-    let loc = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
-    let exe = Path::new(&loc).join("app").join("claude.exe");
-    exe.exists().then_some(exe)
-}
-
-fn launch(profile: Option<&str>) -> Result<(), String> {
-    match profile {
-        None => Command::new("explorer.exe")
-            .arg(format!("shell:AppsFolder\\{PKG_FAMILY}!Claude"))
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Could not start Claude Desktop: {e}")),
-        Some(name) => {
-            let exe = find_claude_exe().ok_or("Claude Desktop installation not found")?;
-            let dir = profile_dir(name);
-            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-            Command::new(exe)
-                .arg(format!("--user-data-dir={}", dir.display()))
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Could not start Claude Desktop: {e}"))
-        }
-    }
 }
 
 /// Any Unicode is allowed (Thai, CJK, emoji, `!@#$%&'` …); only what Windows
@@ -143,91 +72,25 @@ fn list_profiles() -> Vec<String> {
     v
 }
 
-/// Which profile a process belongs to: None = not Claude Desktop,
-/// Some(None) = default profile, Some(Some(name)) = named profile.
-fn classify(proc_: &sysinfo::Process, root: &str) -> Option<Option<String>> {
-    let cmd: Vec<String> = proc_.cmd().iter().map(|s| s.to_string_lossy().to_string()).collect();
-    let exe = proc_
-        .exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .or_else(|| cmd.first().cloned())
-        .unwrap_or_default()
-        .to_lowercase();
-    // Only the MSIX Claude Desktop; the Claude Code CLI is also named claude.exe.
-    if !exe.contains("windowsapps") || !exe.contains(PUBLISHER_ID) {
-        return None;
-    }
-    let udd = cmd.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).map(norm);
-    match udd {
-        Some(d) if d.starts_with(&format!("{root}\\")) => {
-            let rest = &d[root.len() + 1..];
-            Some(Some(rest.split('\\').next().unwrap_or(rest).to_string()))
-        }
-        _ => Some(None),
-    }
-}
-
 #[derive(Default)]
 struct RunState {
     default: Vec<Pid>,
-    named: HashMap<String, Vec<Pid>>, // lowercase name -> pids
+    named: HashMap<String, Vec<Pid>>,
 }
 
 impl RunState {
+    fn record(&mut self, pid: Pid, name: Option<&str>) {
+        match name {
+            Some(name) => self.named.entry(platform::profile_key(name)).or_default().push(pid),
+            None => self.default.push(pid),
+        }
+    }
+
     fn pids(&self, name: Option<&str>) -> &[Pid] {
         match name {
             None => &self.default,
-            Some(n) => self.named.get(&n.to_lowercase()).map(|v| v.as_slice()).unwrap_or(&[]),
+            Some(n) => self.named.get(&platform::profile_key(n)).map(|v| v.as_slice()).unwrap_or(&[]),
         }
-    }
-}
-
-fn scan(sys: &mut System) -> RunState {
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet).with_exe(UpdateKind::OnlyIfNotSet),
-    );
-    let root = norm(&profiles_root().to_string_lossy());
-    let mut st = RunState::default();
-    for (pid, p) in sys.processes() {
-        if !p.name().to_string_lossy().eq_ignore_ascii_case("claude.exe") {
-            continue;
-        }
-        match classify(p, &root) {
-            Some(None) => st.default.push(*pid),
-            Some(Some(n)) => st.named.entry(n.to_lowercase()).or_default().push(*pid),
-            None => {}
-        }
-    }
-    st
-}
-
-fn create_shortcut(profile: Option<&str>) -> Result<PathBuf, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = hidden_powershell("[Environment]::GetFolderPath('Desktop')").map_err(|e| e.to_string())?;
-    let desktop = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let label = profile.unwrap_or("Default");
-    let lnk = Path::new(&desktop).join(format!("Claude ({label}).lnk"));
-    let args = match profile {
-        Some(n) => format!("--launch \"{n}\""),
-        None => "--launch".into(),
-    };
-    let icon = find_claude_exe().unwrap_or_else(|| me.clone());
-    let q = |s: &str| s.replace('\'', "''");
-    let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='{}';$s.IconLocation='{},0';$s.Description='Claude Desktop - {}';$s.Save()",
-        q(&lnk.display().to_string()),
-        q(&me.display().to_string()),
-        q(&args),
-        q(&icon.display().to_string()),
-        q(label)
-    );
-    let out = hidden_powershell(&script).map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(lnk)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 
@@ -261,11 +124,9 @@ fn human(bytes: u64) -> String {
 
 // ---------------------------------------------------------------------- GUI
 
-/// egui's built-in font covers Latin only; add Windows system fonts as
-/// fallbacks so Thai, CJK, Korean and emoji names render.
+/// Add system fonts so egui can display profile names across scripts.
 fn install_fallback_fonts(ctx: &egui::Context) {
-    let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-    let candidates = ["LeelawUI.ttf", "msyh.ttc", "YuGothM.ttc", "malgun.ttf", "Nirmala.ttc", "seguisym.ttf", "seguiemj.ttf"];
+    let (dir, candidates) = platform::fallback_fonts();
     let mut fonts = egui::FontDefinitions::default();
     for file in candidates {
         let Ok(bytes) = std::fs::read(dir.join(file)) else { continue };
@@ -380,7 +241,9 @@ impl App {
                 }
                 if let Some(x) = n {
                     if ui.button("Open folder").clicked() {
-                        let _ = Command::new("explorer.exe").arg(profile_dir(x)).spawn();
+                        if let Err(e) = platform::open_folder(&profile_dir(x)) {
+                            self.status = format!("Could not open profile folder: {e}");
+                        }
                         ui.close_menu();
                     }
                     if ui.add_enabled(!running, egui::Button::new("Rename…")).clicked() {
@@ -452,7 +315,7 @@ impl App {
             let new = to.trim().to_string();
             self.status = match valid_name(&new) {
                 Err(e) => e.to_string(),
-                Ok(()) if profile_dir(&new).exists() && !new.eq_ignore_ascii_case(&from) => "A profile with that name exists".into(),
+                Ok(()) if profile_dir(&new).exists() && !platform::same_profile(&new, &from) => "A profile with that name exists".into(),
                 Ok(()) if !self.run.pids(Some(&from)).is_empty() => "Stop the profile first".into(),
                 Ok(()) => match std::fs::rename(profile_dir(&from), profile_dir(&new)) {
                     Ok(()) => {
