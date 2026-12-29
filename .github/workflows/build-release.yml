@@ -25,8 +25,8 @@ jobs:
             artifact: claude-profile-switcher-windows-x64
             extension: zip
           - platform: macOS universal
-            runner: macos-15
-            target: aarch64-apple-darwin
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin
             artifact: claude-profile-switcher-macos-universal
             extension: dmg
